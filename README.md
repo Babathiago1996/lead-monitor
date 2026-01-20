@@ -14,11 +14,13 @@ A production-ready MERN stack application that monitors Twitter, Telegram, and D
 ## Tech Stack
 
 ### Frontend
+
 - React 18 (Vite)
 - Tailwind CSS
 - Axios
 
 ### Backend
+
 - Node.js (LTS)
 - Express.js
 - MongoDB + Mongoose
@@ -26,6 +28,7 @@ A production-ready MERN stack application that monitors Twitter, Telegram, and D
 - bcrypt
 
 ### Integrations
+
 - Twitter API v2
 - Telegram Bot API
 - Discord Bot API
@@ -115,6 +118,7 @@ Fill in all required variables (see API Setup sections below).
 ### Step 3: Setup MongoDB
 
 **Option A: Local MongoDB**
+
 ```bash
 # Install MongoDB locally
 # macOS
@@ -124,10 +128,11 @@ brew install mongodb-community
 brew services start mongodb-community
 
 # Use in .env
-MONGODB_URI=mongodb://localhost:27017/lead-monitor
+MONGODB_URI=
 ```
 
 **Option B: MongoDB Atlas (Free)**
+
 1. Go to https://www.mongodb.com/cloud/atlas
 2. Create free account
 3. Create free cluster
@@ -151,6 +156,7 @@ Copy the output to `JWT_SECRET` in .env
 3. Navigate to "Keys and tokens"
 4. Generate "Bearer Token"
 5. Add to .env:
+
 ```
 TWITTER_BEARER_TOKEN=your_bearer_token_here
 ```
@@ -164,19 +170,23 @@ TWITTER_BEARER_TOKEN=your_bearer_token_here
 3. Follow instructions to create bot
 4. Copy the token
 5. Add to .env:
+
 ```
 TELEGRAM_BOT_TOKEN=your_bot_token_here
 ```
 
 **Get Your Chat ID:**
+
 1. Message [@userinfobot](https://t.me/userinfobot) on Telegram
 2. It will reply with your chat ID
 3. Add to .env:
+
 ```
 TELEGRAM_CHAT_ID=your_chat_id_here
 ```
 
 **Add Bot to Channels (for monitoring):**
+
 1. Add your bot to public channels you want to monitor
 2. Make bot an admin (to read messages)
 
@@ -187,29 +197,34 @@ TELEGRAM_CHAT_ID=your_chat_id_here
 3. Go to "Bot" section
 4. Click "Add Bot"
 5. Copy token and add to .env:
+
 ```
 DISCORD_BOT_TOKEN=your_bot_token_here
 ```
 
 **Enable Intents:**
+
 1. In Bot section, scroll to "Privileged Gateway Intents"
 2. Enable:
    - MESSAGE CONTENT INTENT
    - GUILD MESSAGES
 
 **Invite Bot to Server:**
+
 1. Go to OAuth2 → URL Generator
 2. Select scopes: `bot`
-3. Select permissions: 
+3. Select permissions:
    - Read Messages/View Channels
    - Read Message History
 4. Copy generated URL and open in browser
 5. Select server to add bot
 
 **Get Channel IDs:**
+
 1. Enable Developer Mode in Discord (Settings → Advanced → Developer Mode)
 2. Right-click channels → Copy ID
 3. Add to .env (comma-separated):
+
 ```
 DISCORD_CHANNEL_IDS=channel_id_1,channel_id_2,channel_id_3
 ```
@@ -224,6 +239,7 @@ DISCORD_CHANNEL_IDS=channel_id_1,channel_id_2,channel_id_3
 6. Click "Generate"
 7. Copy the 16-character password
 8. Add to .env:
+
 ```
 EMAIL_HOST=smtp.gmail.com
 EMAIL_PORT=587
@@ -238,11 +254,13 @@ EMAIL_TO=recipient@example.com
 ## Running the Application
 
 ### Start MongoDB (if local)
+
 ```bash
 mongod
 ```
 
 ### Start Backend Server
+
 ```bash
 cd server
 npm start
@@ -254,6 +272,7 @@ npm run dev
 Server runs on http://localhost:5000
 
 ### Start Frontend
+
 ```bash
 cd client
 npm run dev
@@ -264,6 +283,7 @@ Frontend runs on http://localhost:3000
 ## Creating Admin User
 
 ### Option 1: Via API
+
 ```bash
 curl -X POST http://localhost:5000/api/auth/register \
   -H "Content-Type: application/json" \
@@ -275,6 +295,7 @@ curl -X POST http://localhost:5000/api/auth/register \
 ```
 
 ### Option 2: Via MongoDB Shell
+
 ```bash
 mongosh
 use lead-monitor
@@ -302,8 +323,8 @@ Edit `server/config/keywords.js`:
 
 ```javascript
 const keywords = [
-  'hiring developer',
-  'need freelancer',
+  "hiring developer",
+  "need freelancer",
   // Add your keywords here
 ];
 ```
@@ -314,34 +335,38 @@ Edit `server/cron.js`:
 
 ```javascript
 // Current: Every 10 minutes
-cron.schedule('*/10 * * * *', processLeads);
+cron.schedule("*/10 * * * *", processLeads);
 
 // Every 5 minutes
-cron.schedule('*/5 * * * *', processLeads);
+cron.schedule("*/5 * * * *", processLeads);
 
 // Every hour
-cron.schedule('0 * * * *', processLeads);
+cron.schedule("0 * * * *", processLeads);
 ```
 
 ## How It Works
 
 ### 1. Monitoring
+
 - Scheduler runs every 10 minutes
 - Fetches data from Twitter, Telegram, Discord
 - Applies keyword matching
 
 ### 2. Deduplication
+
 - **Platform ID**: Unique ID per post (prevents same post twice)
 - **Content Hash**: SHA-256 of normalized text (prevents duplicate content across platforms)
 - MongoDB unique indexes ensure no duplicates
 
 ### 3. Alert System
+
 - New leads trigger alerts
 - Sends via Telegram AND Email
 - Marks leads as alerted to prevent duplicate alerts
 - Batch alerts if >3 leads found simultaneously
 
 ### 4. Dashboard
+
 - JWT-protected admin panel
 - View all leads
 - Filter by platform, keyword, date
@@ -360,6 +385,7 @@ cron.schedule('0 * * * *', processLeads);
 ## Troubleshooting
 
 ### MongoDB Connection Failed
+
 ```bash
 # Check if MongoDB is running
 brew services list  # macOS
@@ -370,26 +396,31 @@ MONGODB_URI=mongodb://localhost:27017/lead-monitor
 ```
 
 ### Twitter API Rate Limit
+
 - Free tier: 500K tweets/month
 - Adjust scheduler frequency if hitting limits
 - Use more specific keywords to reduce results
 
 ### Telegram Bot Not Receiving Messages
+
 - Ensure bot is admin in channels
 - Check bot token is correct
 - Verify channels are public
 
 ### Discord Bot Not Working
+
 - Ensure MESSAGE CONTENT INTENT is enabled
 - Check bot has correct permissions
 - Verify channel IDs are correct
 
 ### Email Alerts Not Sending
+
 - Use Gmail App Password, not regular password
 - Check spam folder
 - Verify SMTP settings
 
 ### No Leads Found
+
 - Check keywords match content
 - Verify API credentials
 - Check platform integrations are enabled
@@ -398,6 +429,7 @@ MONGODB_URI=mongodb://localhost:27017/lead-monitor
 ## Development Tips
 
 ### View Logs
+
 ```bash
 # Server logs
 cd server
@@ -408,23 +440,25 @@ tail -f /usr/local/var/log/mongodb/mongo.log
 ```
 
 ### Test Alerts Manually
+
 ```javascript
 // In Node.js REPL
-import { sendTelegramAlert } from './alerts/telegramAlert.js';
+import { sendTelegramAlert } from "./alerts/telegramAlert.js";
 
 const testLead = {
-  title: 'Test Lead',
-  source: 'twitter',
-  author: 'Test User',
-  keywordMatched: 'hiring',
-  url: 'https://twitter.com',
-  createdAt: new Date()
+  title: "Test Lead",
+  source: "twitter",
+  author: "Test User",
+  keywordMatched: "hiring",
+  url: "https://twitter.com",
+  createdAt: new Date(),
 };
 
 await sendTelegramAlert(testLead);
 ```
 
 ### Clear Database
+
 ```bash
 mongosh
 use lead-monitor
@@ -435,22 +469,26 @@ db.users.deleteMany({})  # Clear all users
 ## Production Deployment
 
 ### Environment Variables
+
 - Never commit `.env` to git
 - Use environment variables in production
 - Generate new JWT_SECRET for production
 
 ### MongoDB
+
 - Use MongoDB Atlas for production
 - Enable IP whitelist
 - Use strong credentials
 
 ### Security
+
 - Use HTTPS in production
 - Set secure CORS origins
 - Enable rate limiting
 - Regular security audits
 
 ### Monitoring
+
 - Set up error logging (e.g., Sentry)
 - Monitor API usage
 - Track alert delivery rates
@@ -458,16 +496,19 @@ db.users.deleteMany({})  # Clear all users
 ## API Endpoints
 
 ### Authentication
+
 - `POST /api/auth/register` - Register new user
 - `POST /api/auth/login` - Login user
 
 ### Leads
+
 - `GET /api/leads` - Get all leads (with filters)
 - `GET /api/leads/:id` - Get single lead
 - `DELETE /api/leads/:id` - Delete lead
 - `GET /api/leads/stats/summary` - Get statistics
 
 ### Health
+
 - `GET /health` - Check server status
 
 ## Contributing
@@ -481,6 +522,7 @@ MIT
 ## Support
 
 For issues or questions, check:
+
 1. Server logs for errors
 2. MongoDB connection
 3. API credentials validity
