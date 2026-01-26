@@ -46,3 +46,15 @@ export default defineConfig({
     }
   }
 });
+
+
+// import { defineConfig } from 'vite'
+// import react from '@vitejs/plugin-react'
+// import terser from 'terser'
+
+// export default defineConfig({
+//   plugins: [react()],
+//   build: {
+//     minify: 'terser', // explicitly use terser
+//   },
+// })
