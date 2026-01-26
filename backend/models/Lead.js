@@ -1,85 +1,251 @@
-import mongoose from 'mongoose';
+// Lead model for storing job/gig opportunities
+// Implements strict deduplication via platformId and contentHash
+// Ensures no duplicate alerts are ever sent, even after restarts
 
-/**
- * Lead Model with Deduplication
- * 
- * This model stores leads from Twitter, Telegram, and Discord
- * with built-in deduplication through unique indexes on:
- * - platformId: prevents duplicate posts from the same platform
- * - contentHash: prevents duplicate content across platforms
- */
+const mongoose = require('mongoose');
+const crypto = require('crypto');
 
 const leadSchema = new mongoose.Schema({
-  // Lead content
+  // Original title from RSS feed
   title: {
     type: String,
     required: true,
     trim: true
   },
-  
-  // Platform source: twitter | telegram | discord
+
+  // RSS feed source (e.g., "Upwork - JavaScript", "RemoteOK - React")
   source: {
     type: String,
     required: true,
-    enum: ['twitter', 'telegram', 'discord']
+    trim: true
   },
-  
-  // Author/user who posted
+
+  // Author/poster if available from RSS
   author: {
     type: String,
-    required: true
+    default: 'Unknown'
   },
-  
-  // Keyword that matched this lead
+
+  // Which keyword triggered the match (javascript, react, api, etc.)
   keywordMatched: {
     type: String,
     required: true
   },
-  
-  // URL to the original post
+
+  // Direct URL to the opportunity
   url: {
     type: String,
-    required: true
+    required: true,
+    trim: true
   },
-  
-  // DEDUP: Platform-specific unique ID
-  // Twitter: tweet ID
-  // Telegram: chatId_messageId
-  // Discord: message ID
+
+  // CRITICAL: Unique identifier from RSS feed (usually GUID or link)
+  // This is our PRIMARY deduplication mechanism
+  // If platformId exists in DB → skip entirely
   platformId: {
     type: String,
     required: true,
-    unique: true // Prevents duplicate posts from same platform
+    unique: true, // Database enforces uniqueness
+    index: true   // Fast lookups
   },
-  
-  // DEDUP: SHA-256 hash of normalized content
-  // Prevents cross-platform duplicates
+
+  // CRITICAL: SHA-256 hash of title + description
+  // SECONDARY deduplication for when platformId changes but content is same
+  // Some feeds regenerate GUIDs, this catches those cases
   contentHash: {
     type: String,
     required: true,
-    unique: true // Prevents duplicate content across platforms
+    unique: true,
+    index: true
   },
-  
-  // Alert status - true if alert has been sent
+
+  // Full description/summary from RSS feed
+  description: {
+    type: String,
+    default: ''
+  },
+
+  // Tracks whether alert was successfully sent
+  // true = alert sent to at least one channel (Telegram/Email/WhatsApp)
+  // false = not yet sent (shouldn't happen in normal flow)
   alertSent: {
     type: Boolean,
-    default: false
+    default: false,
+    index: true
   },
-  
-  // Timestamp
+
+  // ISO timestamp when opportunity was first discovered
   createdAt: {
     type: Date,
-    default: Date.now
+    default: Date.now,
+    index: true // Allows efficient date-based queries in admin dashboard
   }
+}, {
+  // Automatically add updatedAt timestamp
+  timestamps: true
 });
 
-// MANDATORY INDEXES for deduplication and performance
-leadSchema.index({ platformId: 1 }, { unique: true });
-leadSchema.index({ contentHash: 1 }, { unique: true });
-leadSchema.index({ source: 1 }); // For filtering by platform
-leadSchema.index({ createdAt: -1 }); // For date sorting
-leadSchema.index({ alertSent: 1 }); // For finding unsent alerts
+// ============================================================================
+// INDEXES FOR PERFORMANCE
+// ============================================================================
+
+// Compound index for dashboard filtering
+// Allows fast queries like "all Upwork leads from last 7 days"
+leadSchema.index({ source: 1, createdAt: -1 });
+
+// Index for keyword analytics
+leadSchema.index({ keywordMatched: 1, createdAt: -1 });
+
+// ============================================================================
+// STATIC METHODS
+// ============================================================================
+
+/**
+ * Generate SHA-256 content hash for deduplication
+ * Used to detect duplicate content even if platformId differs
+ * 
+ * @param {String} title - Opportunity title
+ * @param {String} description - Opportunity description
+ * @returns {String} - 64-character hex hash
+ */
+leadSchema.statics.generateContentHash = function(title, description = '') {
+  // Normalize text to handle minor variations
+  const normalizedContent = `${title.toLowerCase().trim()}${description.toLowerCase().trim()}`;
+  
+  return crypto
+    .createHash('sha256')
+    .update(normalizedContent)
+    .digest('hex');
+};
+
+/**
+ * Check if lead already exists (deduplication check)
+ * Checks BOTH platformId and contentHash
+ * 
+ * @param {String} platformId - Unique ID from RSS feed
+ * @param {String} contentHash - SHA-256 hash of content
+ * @returns {Boolean} - true if duplicate, false if new
+ */
+leadSchema.statics.isDuplicate = async function(platformId, contentHash) {
+  const existing = await this.findOne({
+    $or: [
+      { platformId },
+      { contentHash }
+    ]
+  });
+
+  return !!existing; // Convert to boolean
+};
+
+/**
+ * Create new lead with automatic deduplication
+ * Only saves if both platformId and contentHash are unique
+ * 
+ * @param {Object} leadData - Lead data object
+ * @returns {Object|null} - Saved lead or null if duplicate
+ */
+leadSchema.statics.createIfUnique = async function(leadData) {
+  try {
+    // Generate content hash
+    const contentHash = this.generateContentHash(
+      leadData.title,
+      leadData.description || ''
+    );
+
+    // Check for duplicates
+    const isDupe = await this.isDuplicate(leadData.platformId, contentHash);
+    
+    if (isDupe) {
+      console.log(`⏭️  Skipping duplicate: ${leadData.title.substring(0, 50)}...`);
+      return null;
+    }
+
+    // Create new lead
+    const lead = new this({
+      ...leadData,
+      contentHash
+    });
+
+    await lead.save();
+    console.log(`✅ New lead saved: ${lead.title.substring(0, 50)}...`);
+    
+    return lead;
+  } catch (error) {
+    // Handle duplicate key errors gracefully
+    if (error.code === 11000) {
+      console.log(`⏭️  Duplicate key detected: ${leadData.title.substring(0, 50)}...`);
+      return null;
+    }
+    
+    throw error;
+  }
+};
+
+/**
+ * Get leads with pagination and filtering
+ * Used by admin dashboard
+ * 
+ * @param {Object} filters - Filter criteria
+ * @param {Number} page - Page number (1-indexed)
+ * @param {Number} limit - Items per page
+ * @returns {Object} - { leads, total, pages }
+ */
+leadSchema.statics.getLeadsWithFilters = async function(filters = {}, page = 1, limit = 20) {
+  const query = {};
+
+  // Filter by source
+  if (filters.source) {
+    query.source = filters.source;
+  }
+
+  // Filter by keyword
+  if (filters.keyword) {
+    query.keywordMatched = filters.keyword;
+  }
+
+  // Filter by date range
+  if (filters.startDate || filters.endDate) {
+    query.createdAt = {};
+    if (filters.startDate) {
+      query.createdAt.$gte = new Date(filters.startDate);
+    }
+    if (filters.endDate) {
+      query.createdAt.$lte = new Date(filters.endDate);
+    }
+  }
+
+  const skip = (page - 1) * limit;
+
+  const [leads, total] = await Promise.all([
+    this.find(query)
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit)
+      .lean(),
+    this.countDocuments(query)
+  ]);
+
+  return {
+    leads,
+    total,
+    pages: Math.ceil(total / limit),
+    currentPage: page
+  };
+};
+
+// ============================================================================
+// INSTANCE METHODS
+// ============================================================================
+
+/**
+ * Mark lead as alerted
+ * Called after successful alert delivery
+ */
+leadSchema.methods.markAsAlerted = async function() {
+  this.alertSent = true;
+  await this.save();
+};
 
 const Lead = mongoose.model('Lead', leadSchema);
 
-export default Lead;
+module.exports = Lead;

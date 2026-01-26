@@ -1,116 +1,204 @@
-import TelegramBot from 'node-telegram-bot-api';
+// Telegram Bot API integration for instant alerts
+// Sends new opportunities to configured Telegram chat
+// Uses official Bot API (free, no limits for personal use)
+
+const axios = require('axios');
+
+// Telegram Bot configuration from environment
+const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
+const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID;
 
 /**
- * Telegram Alert System
+ * Check if Telegram is configured
  * 
- * Sends instant alerts to your Telegram when new leads are found
+ * @returns {Boolean} - true if configured
+ */
+const isTelegramConfigured = () => {
+  return !!(TELEGRAM_BOT_TOKEN && TELEGRAM_CHAT_ID);
+};
+
+/**
+ * Format lead data into Telegram message
+ * Uses Telegram MarkdownV2 formatting for better readability
  * 
- * SETUP:
- * 1. Get bot token from @BotFather (same as monitoring bot or create new one)
- * 2. Message @userinfobot on Telegram to get your chat ID
- * 3. Add to .env:
- *    TELEGRAM_BOT_TOKEN=your_bot_token
- *    TELEGRAM_CHAT_ID=your_chat_id
+ * @param {Object} lead - Lead object from database
+ * @returns {String} - Formatted message
  */
+const formatTelegramMessage = (lead) => {
+  // Escape special characters for MarkdownV2
+  const escape = (text) => {
+    return text.replace(/[_*\[\]()~`>#+\-=|{}.!]/g, '\\$&');
+  };
 
-let alertBot = null;
+  const title = escape(lead.title);
+  const source = escape(lead.source);
+  const keyword = escape(lead.keywordMatched);
+  const url = lead.url; // URLs don't need escaping in links
+
+  // Build message with clear structure
+  let message = `🎯 *NEW OPPORTUNITY*\n\n`;
+  message += `📌 *${title}*\n\n`;
+  message += `🔍 *Source:* ${source}\n`;
+  message += `💼 *Matched Skill:* ${keyword}\n`;
+  message += `🔗 [Apply Now](${url})\n\n`;
+  message += `⏰ Posted: ${new Date().toLocaleString('en-US', { timeZone: 'Africa/Lagos' })}`;
+
+  return message;
+};
 
 /**
- * Initialize Telegram alert bot
- */
-function initAlertBot() {
-  if (!process.env.TELEGRAM_BOT_TOKEN || !process.env.TELEGRAM_CHAT_ID) {
-    console.warn('⚠️ Telegram alerts: Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID - alerts disabled');
-    return null;
-  }
-  
-  try {
-    alertBot = new TelegramBot(process.env.TELEGRAM_BOT_TOKEN, { polling: false });
-    console.log('✅ Telegram alert bot initialized');
-    return alertBot;
-  } catch (error) {
-    console.error('❌ Telegram alert initialization failed:', error.message);
-    return null;
-  }
-}
-
-/**
- * Send a lead alert to Telegram
+ * Send alert via Telegram
+ * Uses sendMessage API endpoint
+ * 
  * @param {Object} lead - Lead object
- * @returns {Promise<boolean>} - Success status
+ * @returns {Object} - { success: Boolean, error: String }
  */
-export async function sendTelegramAlert(lead) {
-  const bot = alertBot || initAlertBot();
-  
-  if (!bot) {
-    return false;
+const sendTelegramAlert = async (lead) => {
+  // Check configuration
+  if (!isTelegramConfigured()) {
+    console.log('⚠️  Telegram not configured - skipping alert');
+    return {
+      success: false,
+      error: 'Telegram not configured'
+    };
   }
-  
+
   try {
-    // Format alert message
-    const message = `
-🚨 *New Lead Found!*
+    const message = formatTelegramMessage(lead);
+    const apiUrl = `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`;
 
-📝 *${lead.title.substring(0, 100)}${lead.title.length > 100 ? '...' : ''}*
-
-👤 Author: ${lead.author}
-🔍 Keyword: ${lead.keywordMatched}
-📱 Platform: ${lead.source.toUpperCase()}
-
-🔗 [View Lead](${lead.url})
-
-⏰ ${new Date(lead.createdAt).toLocaleString()}
-    `.trim();
-    
-    // Send message
-    await bot.sendMessage(process.env.TELEGRAM_CHAT_ID, message, {
-      parse_mode: 'Markdown',
-      disable_web_page_preview: false
+    const response = await axios.post(apiUrl, {
+      chat_id: TELEGRAM_CHAT_ID,
+      text: message,
+      parse_mode: 'MarkdownV2',
+      disable_web_page_preview: false, // Show preview for job links
+      disable_notification: false // Enable notification sound
+    }, {
+      timeout: 10000 // 10 second timeout
     });
-    
-    return true;
-    
+
+    if (response.data && response.data.ok) {
+      console.log(`✅ Telegram alert sent: ${lead.title.substring(0, 50)}...`);
+      return {
+        success: true,
+        error: null
+      };
+    } else {
+      console.error('❌ Telegram API error:', response.data);
+      return {
+        success: false,
+        error: 'Telegram API returned non-ok response'
+      };
+    }
+
   } catch (error) {
-    console.error('❌ Failed to send Telegram alert:', error.message);
-    return false;
+    console.error('❌ Telegram alert error:', error.message);
+    
+    // Log specific error details
+    if (error.response) {
+      console.error('Response error:', error.response.data);
+    }
+
+    return {
+      success: false,
+      error: error.message
+    };
   }
-}
+};
 
 /**
- * Send batch alerts (when multiple leads found)
- * @param {Array} leads - Array of lead objects
- * @returns {Promise<boolean>} - Success status
+ * Test Telegram configuration
+ * Sends a test message to verify setup
+ * 
+ * @returns {Object} - { success: Boolean, error: String }
  */
-export async function sendBatchTelegramAlert(leads) {
-  const bot = alertBot || initAlertBot();
-  
-  if (!bot || leads.length === 0) {
-    return false;
+const testTelegramConfig = async () => {
+  if (!isTelegramConfigured()) {
+    return {
+      success: false,
+      error: 'Telegram not configured. Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env'
+    };
   }
-  
+
   try {
-    // Format batch message
-    let message = `🚨 *${leads.length} New Leads Found!*\n\n`;
+    const apiUrl = `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`;
     
-    leads.slice(0, 5).forEach((lead, index) => {
-      message += `${index + 1}. ${lead.source.toUpperCase()}: ${lead.title.substring(0, 50)}...\n`;
-      message += `   🔗 [View](${lead.url})\n\n`;
+    const testMessage = `✅ *Telegram Alert System Test*\n\n` +
+                       `Your job alert system is configured correctly\\!\n` +
+                       `You will receive new opportunities here\\.\n\n` +
+                       `Time: ${new Date().toISOString()}`;
+
+    const response = await axios.post(apiUrl, {
+      chat_id: TELEGRAM_CHAT_ID,
+      text: testMessage,
+      parse_mode: 'MarkdownV2'
+    }, {
+      timeout: 10000
     });
-    
-    if (leads.length > 5) {
-      message += `... and ${leads.length - 5} more leads in dashboard`;
+
+    if (response.data && response.data.ok) {
+      console.log('✅ Telegram test message sent successfully');
+      return {
+        success: true,
+        error: null
+      };
+    } else {
+      return {
+        success: false,
+        error: 'Telegram API returned non-ok response'
+      };
     }
-    
-    // Send message
-    await bot.sendMessage(process.env.TELEGRAM_CHAT_ID, message, {
-      parse_mode: 'Markdown',
-      disable_web_page_preview: true
-    });
-    
-    return true;
-    
+
   } catch (error) {
-    console.error('❌ Failed to send batch Telegram alert:', error.message);
-    return false;
+    console.error('❌ Telegram test error:', error.message);
+    return {
+      success: false,
+      error: error.message
+    };
   }
-}
+};
+
+/**
+ * Get bot information
+ * Useful for debugging and verification
+ * 
+ * @returns {Object} - Bot info or error
+ */
+const getBotInfo = async () => {
+  if (!TELEGRAM_BOT_TOKEN) {
+    return {
+      success: false,
+      error: 'Bot token not configured'
+    };
+  }
+
+  try {
+    const apiUrl = `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getMe`;
+    const response = await axios.get(apiUrl, { timeout: 5000 });
+
+    if (response.data && response.data.ok) {
+      return {
+        success: true,
+        bot: response.data.result
+      };
+    } else {
+      return {
+        success: false,
+        error: 'Failed to get bot info'
+      };
+    }
+
+  } catch (error) {
+    return {
+      success: false,
+      error: error.message
+    };
+  }
+};
+
+module.exports = {
+  sendTelegramAlert,
+  testTelegramConfig,
+  getBotInfo,
+  isTelegramConfigured
+};

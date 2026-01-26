@@ -1,153 +1,407 @@
-import express from 'express';
-import Lead from '../models/Lead.js';
-import { authenticateToken } from '../auth/authMiddleware.js';
+// Lead management routes
+// Handles CRUD operations, filtering, and dashboard queries
+// All routes require authentication
 
-/**
- * Lead Routes
- * 
- * All routes are protected with JWT authentication
- */
-
+const express = require('express');
 const router = express.Router();
+const Lead = require('../models/Lead');
+const { authenticate } = require('../auth/middleware');
+const { retryAlerts } = require('../alerts/alertManager');
+
+// All routes require authentication
+router.use(authenticate);
 
 /**
  * GET /api/leads
- * Get all leads with optional filtering
- * 
- * Query params:
- * - source: Filter by platform (twitter/telegram/discord)
- * - keyword: Filter by keyword
- * - startDate: Filter by start date
- * - endDate: Filter by end date
+ * Get leads with pagination and filtering
+ * Query params: page, limit, source, keyword, startDate, endDate
  */
-router.get('/', authenticateToken, async (req, res) => {
+router.get('/', async (req, res) => {
   try {
-    const { source, keyword, startDate, endDate } = req.query;
-    
-    // Build query
-    const query = {};
-    
+    const {
+      page = 1,
+      limit = 20,
+      source,
+      keyword,
+      startDate,
+      endDate
+    } = req.query;
+
+    // Build filters
+    const filters = {};
+
     if (source) {
-      query.source = source;
+      filters.source = source;
     }
-    
+
     if (keyword) {
-      query.keywordMatched = { $regex: keyword, $options: 'i' };
+      filters.keyword = keyword;
     }
-    
+
     if (startDate || endDate) {
-      query.createdAt = {};
-      if (startDate) {
-        query.createdAt.$gte = new Date(startDate);
-      }
-      if (endDate) {
-        query.createdAt.$lte = new Date(endDate);
-      }
+      filters.startDate = startDate;
+      filters.endDate = endDate;
     }
-    
-    // Fetch leads
-    const leads = await Lead.find(query)
-      .sort({ createdAt: -1 }) // Most recent first
-      .limit(1000); // Limit to prevent overload
-    
-    res.json(leads);
-    
+
+    // Get leads with filters
+    const result = await Lead.getLeadsWithFilters(
+      filters,
+      parseInt(page),
+      parseInt(limit)
+    );
+
+    res.status(200).json({
+      success: true,
+      ...result
+    });
+
   } catch (error) {
-    console.error('Error fetching leads:', error);
-    res.status(500).json({ 
-      success: false, 
-      message: 'Failed to fetch leads' 
+    console.error('Get leads error:', error);
+    res.status(500).json({
+      success: false,
+      error: 'Failed to fetch leads',
+      message: error.message
+    });
+  }
+});
+
+/**
+ * GET /api/leads/stats
+ * Get dashboard statistics
+ * Returns counts by source, keyword, and time periods
+ */
+router.get('/stats', async (req, res) => {
+  try {
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const thisWeek = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+    const thisMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+
+    // Get counts
+    const [
+      totalLeads,
+      todayLeads,
+      weekLeads,
+      monthLeads,
+      alertedLeads,
+      sourceStats,
+      keywordStats
+    ] = await Promise.all([
+      Lead.countDocuments(),
+      Lead.countDocuments({ createdAt: { $gte: today } }),
+      Lead.countDocuments({ createdAt: { $gte: thisWeek } }),
+      Lead.countDocuments({ createdAt: { $gte: thisMonth } }),
+      Lead.countDocuments({ alertSent: true }),
+      Lead.aggregate([
+        { $group: { _id: '$source', count: { $sum: 1 } } },
+        { $sort: { count: -1 } },
+        { $limit: 10 }
+      ]),
+      Lead.aggregate([
+        { $group: { _id: '$keywordMatched', count: { $sum: 1 } } },
+        { $sort: { count: -1 } },
+        { $limit: 10 }
+      ])
+    ]);
+
+    res.status(200).json({
+      success: true,
+      stats: {
+        total: totalLeads,
+        today: todayLeads,
+        week: weekLeads,
+        month: monthLeads,
+        alerted: alertedLeads,
+        bySource: sourceStats,
+        byKeyword: keywordStats
+      }
+    });
+
+  } catch (error) {
+    console.error('Get stats error:', error);
+    res.status(500).json({
+      success: false,
+      error: 'Failed to fetch statistics',
+      message: error.message
+    });
+  }
+});
+
+/**
+ * GET /api/leads/sources
+ * Get list of unique sources
+ * Used for filter dropdown
+ */
+router.get('/sources', async (req, res) => {
+  try {
+    const sources = await Lead.distinct('source');
+    
+    res.status(200).json({
+      success: true,
+      sources: sources.sort()
+    });
+
+  } catch (error) {
+    console.error('Get sources error:', error);
+    res.status(500).json({
+      success: false,
+      error: 'Failed to fetch sources',
+      message: error.message
+    });
+  }
+});
+
+/**
+ * GET /api/leads/keywords
+ * Get list of unique keywords
+ * Used for filter dropdown
+ */
+router.get('/keywords', async (req, res) => {
+  try {
+    const keywords = await Lead.distinct('keywordMatched');
+    
+    res.status(200).json({
+      success: true,
+      keywords: keywords.sort()
+    });
+
+  } catch (error) {
+    console.error('Get keywords error:', error);
+    res.status(500).json({
+      success: false,
+      error: 'Failed to fetch keywords',
+      message: error.message
     });
   }
 });
 
 /**
  * GET /api/leads/:id
- * Get a single lead by ID
+ * Get single lead by ID
  */
-router.get('/:id', authenticateToken, async (req, res) => {
+router.get('/:id', async (req, res) => {
   try {
-    const lead = await Lead.findById(req.params.id);
-    
+    const { id } = req.params;
+
+    const lead = await Lead.findById(id);
+
     if (!lead) {
-      return res.status(404).json({ 
-        success: false, 
-        message: 'Lead not found' 
+      return res.status(404).json({
+        success: false,
+        error: 'Lead not found'
       });
     }
-    
-    res.json(lead);
-    
+
+    res.status(200).json({
+      success: true,
+      lead
+    });
+
   } catch (error) {
-    console.error('Error fetching lead:', error);
-    res.status(500).json({ 
-      success: false, 
-      message: 'Failed to fetch lead' 
+    console.error('Get lead error:', error);
+    res.status(500).json({
+      success: false,
+      error: 'Failed to fetch lead',
+      message: error.message
     });
   }
 });
 
 /**
  * DELETE /api/leads/:id
- * Delete a lead
+ * Delete single lead by ID
+ * This triggers automatic cleanup - when lead is deleted from DB, it's gone
  */
-router.delete('/:id', authenticateToken, async (req, res) => {
+router.delete('/:id', async (req, res) => {
   try {
-    const lead = await Lead.findByIdAndDelete(req.params.id);
-    
+    const { id } = req.params;
+
+    const lead = await Lead.findByIdAndDelete(id);
+
     if (!lead) {
-      return res.status(404).json({ 
-        success: false, 
-        message: 'Lead not found' 
+      return res.status(404).json({
+        success: false,
+        error: 'Lead not found'
       });
     }
-    
-    res.json({ 
-      success: true, 
-      message: 'Lead deleted successfully' 
+
+    console.log(`🗑️  Lead deleted: ${lead.title.substring(0, 50)}... (ID: ${id})`);
+
+    res.status(200).json({
+      success: true,
+      message: 'Lead deleted successfully',
+      lead
     });
-    
+
   } catch (error) {
-    console.error('Error deleting lead:', error);
-    res.status(500).json({ 
-      success: false, 
-      message: 'Failed to delete lead' 
+    console.error('Delete lead error:', error);
+    res.status(500).json({
+      success: false,
+      error: 'Failed to delete lead',
+      message: error.message
     });
   }
 });
 
 /**
- * GET /api/leads/stats/summary
- * Get lead statistics
+ * DELETE /api/leads
+ * Bulk delete leads
+ * Body: { ids: [id1, id2, id3, ...] }
  */
-router.get('/stats/summary', authenticateToken, async (req, res) => {
+router.delete('/', async (req, res) => {
   try {
-    const stats = await Lead.aggregate([
-      {
-        $group: {
-          _id: '$source',
-          count: { $sum: 1 },
-          alertsSent: { 
-            $sum: { $cond: ['$alertSent', 1, 0] } 
-          }
-        }
-      }
-    ]);
-    
-    const total = await Lead.countDocuments();
-    
-    res.json({
-      total,
-      byPlatform: stats
+    const { ids } = req.body;
+
+    if (!ids || !Array.isArray(ids) || ids.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'Invalid request',
+        message: 'ids array is required'
+      });
+    }
+
+    const result = await Lead.deleteMany({ _id: { $in: ids } });
+
+    console.log(`🗑️  Bulk delete: ${result.deletedCount} leads deleted`);
+
+    res.status(200).json({
+      success: true,
+      message: `${result.deletedCount} leads deleted successfully`,
+      deletedCount: result.deletedCount
     });
-    
+
   } catch (error) {
-    console.error('Error fetching stats:', error);
-    res.status(500).json({ 
-      success: false, 
-      message: 'Failed to fetch statistics' 
+    console.error('Bulk delete error:', error);
+    res.status(500).json({
+      success: false,
+      error: 'Failed to delete leads',
+      message: error.message
     });
   }
 });
 
-export default router;
+/**
+ * POST /api/leads/:id/retry-alert
+ * Retry sending alerts for a specific lead
+ * Useful if alert failed initially
+ */
+router.post('/:id/retry-alert', async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    const lead = await Lead.findById(id);
+
+    if (!lead) {
+      return res.status(404).json({
+        success: false,
+        error: 'Lead not found'
+      });
+    }
+
+    // Retry alerts
+    const result = await retryAlerts(lead);
+
+    res.status(200).json({
+      success: result.success,
+      message: result.success ? 'Alerts sent successfully' : 'Failed to send alerts',
+      channels: result.channels,
+      errors: result.errors
+    });
+
+  } catch (error) {
+    console.error('Retry alert error:', error);
+    res.status(500).json({
+      success: false,
+      error: 'Failed to retry alerts',
+      message: error.message
+    });
+  }
+});
+
+/**
+ * GET /api/leads/recent/:count
+ * Get most recent leads
+ * Used for dashboard preview
+ */
+router.get('/recent/:count', async (req, res) => {
+  try {
+    const { count = 10 } = req.params;
+
+    const leads = await Lead.find()
+      .sort({ createdAt: -1 })
+      .limit(parseInt(count))
+      .lean();
+
+    res.status(200).json({
+      success: true,
+      leads
+    });
+
+  } catch (error) {
+    console.error('Get recent leads error:', error);
+    res.status(500).json({
+      success: false,
+      error: 'Failed to fetch recent leads',
+      message: error.message
+    });
+  }
+});
+
+/**
+ * POST /api/leads/search
+ * Advanced search with text query
+ * Body: { query: "search text" }
+ * Searches in title and description
+ */
+router.post('/search', async (req, res) => {
+  try {
+    const { query, page = 1, limit = 20 } = req.body;
+
+    if (!query || query.trim().length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'Search query is required'
+      });
+    }
+
+    const searchRegex = new RegExp(query, 'i');
+    const skip = (page - 1) * limit;
+
+    const [leads, total] = await Promise.all([
+      Lead.find({
+        $or: [
+          { title: searchRegex },
+          { description: searchRegex }
+        ]
+      })
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(parseInt(limit))
+        .lean(),
+      Lead.countDocuments({
+        $or: [
+          { title: searchRegex },
+          { description: searchRegex }
+        ]
+      })
+    ]);
+
+    res.status(200).json({
+      success: true,
+      leads,
+      total,
+      pages: Math.ceil(total / limit),
+      currentPage: parseInt(page)
+    });
+
+  } catch (error) {
+    console.error('Search leads error:', error);
+    res.status(500).json({
+      success: false,
+      error: 'Search failed',
+      message: error.message
+    });
+  }
+});
+
+module.exports = router;

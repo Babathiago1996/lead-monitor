@@ -1,132 +1,159 @@
-import express from 'express';
-import mongoose from 'mongoose';
-import cors from 'cors';
-import dotenv from 'dotenv';
-import rateLimit from 'express-rate-limit';
+// server/index.js
+// Main Express server entry point
+// Stable WhatsApp + Mongo + Cron initialization
 
-// Import routes
-import authRoutes from './auth/authRoutes.js';
-import leadRoutes from './routes/leads.js';
-
-// Import scheduler
-import { startScheduler } from './cron.js';
-
-// Import monitoring (starts Discord/Telegram listeners)
-import { startTelegramMonitoring } from './integrations/telegram.js';
-import { startDiscordMonitoring } from './integrations/discord.js';
-
-/**
- * Multi-Platform Lead Aggregator - Server
- * 
- * This is the main entry point for the backend server
- * 
- * BEFORE RUNNING:
- * 1. Copy .env.example to .env
- * 2. Fill in all required environment variables
- * 3. Make sure MongoDB is running
- * 4. Install dependencies: npm install
- * 5. Run: npm start
- */
-
-// Load environment variables
-dotenv.config();
-
-// Validate required environment variables
-const requiredEnvVars = ['MONGODB_URI', 'JWT_SECRET'];
-for (const envVar of requiredEnvVars) {
-  if (!process.env[envVar]) {
-    console.error(`❌ Missing required environment variable: ${envVar}`);
-    process.exit(1);
-  }
-}
-
-// Initialize Express
-const app = express();
-const PORT = process.env.PORT || 5000;
-
-// Middleware
-app.use(cors()); // Enable CORS for frontend
-app.use(express.json()); // Parse JSON bodies
-app.use(express.urlencoded({ extended: true })); // Parse URL-encoded bodies
-
-// Rate limiting to prevent abuse
-const limiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 100, // Limit each IP to 100 requests per windowMs
-  message: 'Too many requests from this IP, please try again later.',
-  standardHeaders: true,
-  legacyHeaders: false,
-});
-
-app.use('/api/', limiter);
+const express = require("express");
+const mongoose = require("mongoose");
+const cors = require("cors");
+const helmet = require("helmet");
+const morgan = require("morgan");
+require("dotenv").config();
 
 // Routes
-app.use('/api/auth', authRoutes);
-app.use('/api/leads', leadRoutes);
+const authRoutes = require("./routes/auth");
+const leadsRoutes = require("./routes/leads");
 
-// Health check endpoint
-app.get('/health', (req, res) => {
-  res.json({ 
-    status: 'ok', 
-    timestamp: new Date().toISOString() 
+// Services
+const { startCronJobs } = require("./cron/scheduler");
+const { initializeWhatsApp } = require("./integrations/whatsapp");
+
+const app = express();
+
+// ============================================================================
+// MIDDLEWARE
+// ============================================================================
+
+app.use(helmet());
+
+app.use(
+  cors({
+    origin: process.env.CLIENT_URL || "http://localhost:5173",
+    credentials: true,
+  }),
+);
+
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
+
+if (process.env.NODE_ENV !== "production") {
+  app.use(morgan("dev"));
+}
+
+// ============================================================================
+// ROUTES
+// ============================================================================
+app.get("/api/health", (req, res) => {
+  res.status(200).json({
+    status: "ok",
+    uptime: process.uptime(),
+    timestamp: new Date().toISOString(),
   });
 });
 
-// Root endpoint
-app.get('/', (req, res) => {
-  res.json({ 
-    message: 'Lead Monitor API',
-    version: '1.0.0',
-    endpoints: {
-      health: '/health',
-      auth: '/api/auth/login',
-      leads: '/api/leads'
-    }
-  });
+app.use("/api/auth", authRoutes);
+app.use("/api/leads", leadsRoutes);
+
+app.use((req, res) => {
+  res.status(404).json({ error: "Route not found" });
 });
 
-// Error handling middleware
 app.use((err, req, res, next) => {
-  console.error('Server error:', err);
-  res.status(500).json({ 
-    success: false, 
-    message: 'Internal server error' 
+  console.error("Global error:", err);
+  res.status(err.status || 500).json({
+    error: err.message || "Internal server error",
   });
 });
 
-// Connect to MongoDB
-mongoose.connect(process.env.MONGODB_URI)
-  .then(() => {
-    console.log('✅ Connected to MongoDB');
-    
-    // Start server
-    app.listen(PORT, () => {
-      console.log(`✅ Server running on port ${PORT}`);
-      console.log(`📍 API available at http://localhost:${PORT}`);
-      
-      // Start background monitoring
-      console.log('\n🚀 Starting platform monitors...');
-      startTelegramMonitoring();
-      startDiscordMonitoring();
-      
-      // Start cron scheduler
-      console.log('\n⏰ Starting scheduler...');
-      startScheduler();
-      
-      console.log('\n✨ Lead Monitor is now running!');
-      console.log('📊 Check http://localhost:${PORT}/health for status\n');
+// ============================================================================
+// DATABASE
+// ============================================================================
+
+const connectDB = async () => {
+  try {
+    const conn = await mongoose.connect(process.env.MONGODB_URI, {
+      maxPoolSize: 10,
+      serverSelectionTimeoutMS: 5000,
+      socketTimeoutMS: 45000,
     });
-  })
-  .catch((error) => {
-    console.error('❌ MongoDB connection failed:', error.message);
-    process.exit(1);
-  });
 
-// Graceful shutdown
-process.on('SIGTERM', () => {
-  console.log('⚠️ SIGTERM received, shutting down gracefully...');
-  mongoose.connection.close(() => {
-    console.log('✅ MongoDB connection closed');
-    process.exit(0);
+    console.log(`✅ MongoDB connected: ${conn.connection.host}`);
+  } catch (error) {
+    console.error("❌ MongoDB connection failed:", error.message);
+    process.exit(1);
+  }
+};
+
+// ============================================================================
+// SERVER STARTUP
+// ============================================================================
+
+const PORT = process.env.PORT || 5002;
+let server;
+
+const startServer = async () => {
+  // 1️⃣ Connect DB first
+  await connectDB();
+
+  // 2️⃣ Initialize WhatsApp ONCE (non-blocking)
+  console.log("🔄 Starting WhatsApp service...");
+  initializeWhatsApp();
+
+  // 3️⃣ Start cron AFTER WhatsApp init trigger
+  startCronJobs();
+  console.log("⏰ Cron jobs started");
+
+  // 4️⃣ Start HTTP server LAST
+  server = app.listen(PORT, () => {
+    console.log(`🚀 Server running on port ${PORT}`);
+    console.log(`📍 Environment: ${process.env.NODE_ENV || "development"}`);
   });
+};
+
+// ============================================================================
+// GRACEFUL SHUTDOWN
+// ============================================================================
+
+const gracefulShutdown = async (signal) => {
+  console.log(`\n⚠️ ${signal} received. Shutting down...`);
+
+  if (server) {
+    server.close(async () => {
+      console.log("✅ HTTP server closed");
+
+      try {
+        await mongoose.connection.close();
+        console.log("✅ MongoDB connection closed");
+        process.exit(0);
+      } catch (err) {
+        console.error("❌ Shutdown error:", err);
+        process.exit(1);
+      }
+    });
+
+    setTimeout(() => {
+      console.error("⏱ Force shutdown");
+      process.exit(1);
+    }, 10000);
+  }
+};
+
+process.on("SIGINT", () => gracefulShutdown("SIGINT"));
+process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
+
+process.on("uncaughtException", (err) => {
+  console.error("❌ Uncaught Exception:", err);
+  gracefulShutdown("UNCAUGHT_EXCEPTION");
 });
+
+process.on("unhandledRejection", (reason) => {
+  console.error("❌ Unhandled Rejection:", reason);
+  gracefulShutdown("UNHANDLED_REJECTION");
+});
+
+// ============================================================================
+// START APP
+// ============================================================================
+
+startServer();
+
+module.exports = app;

@@ -1,32 +1,59 @@
 {
-  "name": "lead-monitor-backend",
+  "name": "job-aggregator-backend",
   "version": "1.0.0",
-  "description": "Multi-Platform Lead Aggregator Backend",
+  "description": "Multi-Source Job & Opportunity Aggregator Backend",
   "main": "index.js",
-  "type": "module",
+  "type": "commonjs",
   "scripts": {
     "start": "node index.js",
-    "dev": "nodemon index.js"
+    "dev": "nodemon index.js",
+    "test:telegram": "node scripts/testTelegram.js",
+    "test:email": "node scripts/testEmail.js",
+    "test:whatsapp": "node scripts/testWhatsApp.js",
+    "test:alerts": "node scripts/testAllAlerts.js",
+    "test:rss": "node scripts/testRss.js",
+    "create:user": "node scripts/createUser.js",
+    "seed": "node scripts/seed.js"
   },
-  "keywords": ["lead", "monitoring", "twitter", "telegram", "discord"],
-  "author": "",
+  "keywords": [
+    "job-alerts",
+    "freelance",
+    "gig-economy",
+    "rss",
+    "telegram",
+    "whatsapp",
+    "email-alerts",
+    "job"
+  ],
+  
+ "author": "",
   "license": "MIT",
   "dependencies": {
-    "express": "^4.18.2",
-    "mongoose": "^8.0.3",
+    "@whiskeysockets/baileys": "^6.7.8",
+      "@hapi/boom": "^10.0.1",
+    "axios": "^1.7.9",
     "bcryptjs": "^2.4.3",
-    "jsonwebtoken": "^9.0.2",
-    "dotenv": "^16.3.1",
     "cors": "^2.8.5",
-    "express-rate-limit": "^7.1.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "helmet": "^8.0.0",
+    "jsonwebtoken": "^9.0.2",
+    "mongoose": "^8.9.3",
+    "morgan": "^1.10.0",
     "node-cron": "^3.0.3",
-    "axios": "^1.6.2",
-    "nodemailer": "^6.9.7",
-    "discord.js": "^14.14.1",
-    "node-telegram-bot-api": "^0.64.0",
-    "twitter-api-v2": "^1.16.1"
+    "nodemailer": "^6.9.16",
+    "pino": "^9.5.0",
+    "qrcode-terminal": "^0.12.0",
+    "rss-parser": "^3.13.0",
+    "discord.js": "^14.14.1"
+
   },
+  
   "devDependencies": {
     "nodemon": "^3.0.2"
+  },
+  "engines": {
+    "node": ">=18.0.0",
+    "npm": ">=9.0.0"
   }
 }
