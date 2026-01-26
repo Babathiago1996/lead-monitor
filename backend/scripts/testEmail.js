@@ -1,4 +1,4 @@
-Test email configuration
+//Test email configuration
 // Run: node scripts/testEmail.js
 // Sends a test email to verify Gmail SMTP setup
 
